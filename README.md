@@ -5,6 +5,7 @@
   <p>A winter-themed campus canteen built with HTML, CSS, and vanilla JavaScript.</p>
   <p><a href="#see-it-in-action">Walkthrough</a> · <a href="#run-locally">Run locally</a> · <a href="#how-it-works">How it works</a> · <a href="#edge-cases-to-try">Edge cases</a></p>
 </div>
+<p><strong><a href="https://naaman-007.github.io/queueless-campus/">Open the live website</a></strong></p>
 
 ## See it in action
 
