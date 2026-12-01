@@ -73,6 +73,4 @@ queueless-campus/
 └── README.md
 ~~~
 
-## GitHub Pages
 
-To host the site, put `index.html` in the repository root. In the repository’s **Settings → Pages**, choose **Deploy from a branch**, select `main` and `/(root)`, then save. The Pages settings show the site URL after deployment. [GitHub Pages publishing guide](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
