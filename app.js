@@ -10,7 +10,7 @@ const MINUTE = 60_000;
 const WINDOW = 10 * MINUTE;
 const NO_SHOW_GRACE = 10 * MINUTE;
 const STEPS = ["Placed", "Accepted", "Preparing", "Ready for Pickup", "Completed"];
-const CLOSED = ["Completed", "Cancelled", "Uncollected"];
+const CLOSED = ["Completed", "Cancelled", "Uncollected", "Expired"];
 const CATEGORIES = ["Winter picks", "All items", "Meals", "Snacks", "Drinks", "Desserts"];
 const WINTER_PICKS = ["chai", "halwa", "samosa"];
 const WINTER_FOOD = [
@@ -25,6 +25,15 @@ const FOOD = [
   ["rice", "Chole Rice Bowl", "Meals", 95, 4, "Spiced chickpeas, fluffy rice and fresh onion.", "Vegetarian"],
   ["tea", "Lemon Iced Tea", "Drinks", 45, 0, "Black tea with lemon and mint, served over ice.", "Vegan"]
 ];
+const EXPANDED_FOOD = [
+  ["corn", "Butter Masala Corn", "Snacks", 45, 12, "Warm buttered corn tossed with chaat masala and lime.", "Contains dairy"],
+  ["veg-momos", "Steamed Veg Momos", "Snacks", 65, 14, "Vegetable dumplings served with chilli chutney.", "Contains wheat"],
+  ["chicken-wrap", "Tandoori Chicken Wrap", "Meals", 115, 10, "Tandoori chicken, pickled onion and mint chutney.", "Contains dairy and wheat", "nonveg"],
+  ["egg-bun", "Egg Bhurji Bun", "Snacks", 65, 12, "Spiced scrambled eggs tucked into a toasted bun.", "Contains egg and wheat", "nonveg"],
+  ["biryani", "Chicken Biryani", "Meals", 140, 14, "Fragrant rice layered with spiced chicken and fried onions.", "Contains dairy", "nonveg"],
+  ["chicken-momos", "Steamed Chicken Momos", "Snacks", 85, 10, "Chicken dumplings served with a tangy dipping sauce.", "Contains wheat", "nonveg"],
+  ["chicken-sandwich", "Chicken Tikka Sandwich", "Snacks", 95, 10, "Grilled bread with chicken tikka, cucumber and chutney.", "Contains dairy and wheat", "nonveg"]
+];
 
 function newId() {
   return globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) + Date.now();
@@ -34,15 +43,20 @@ function snapshot(item, quantity) {
   return { id: item.id, name: item.name, price: item.price, quantity };
 }
 
-function menuItem([id, name, category, price, stock, description, diet]) {
-  return { id, name, category, price, stock, description, diet, available: true, image: id };
+function menuItem([id, name, category, price, stock, description, diet, dietType = "veg"]) {
+  return { id, name, category, price, stock, description, diet, dietType, available: true, image: id };
 }
 
-// Add the seasonal dishes once, including for browsers with saved orders and stock.
-function addWinterDishes(data) {
-  if (data.winterMenuAdded) return data;
-  const newDishes = WINTER_FOOD.map(menuItem).filter((dish) => !data.menu.some((item) => item.id === dish.id));
-  return { ...data, menu: [...newDishes, ...data.menu], winterMenuAdded: true };
+// Receive the new menu and payment fields without losing existing canteen data.
+function upgradeState(data) {
+  if (data.menuVersion === 2) return data;
+  const presets = [...WINTER_FOOD, ...FOOD, ...EXPANDED_FOOD].map(menuItem);
+  const knownTypes = new Map(presets.map((dish) => [dish.id, dish.dietType]));
+  const menu = data.menu.map((item) => ({ ...item, dietType: item.dietType || knownTypes.get(item.id) || "" }));
+  const ids = new Set(menu.map((item) => item.id));
+  const winter = presets.filter((dish) => WINTER_PICKS.includes(dish.id) && !ids.has(dish.id));
+  const newDishes = presets.filter((dish) => !WINTER_PICKS.includes(dish.id) && !ids.has(dish.id));
+  return { ...data, menu: [...winter, ...menu, ...newDishes], menuVersion: 2, walletCredits: [], transactions: [], messages: [] };
 }
 
 function initialState() {
@@ -61,7 +75,7 @@ function initialState() {
 }
 
 function emptyCart() {
-  return { requestId: newId(), student: "", lines: [] };
+  return { requestId: newId(), student: "", phone: "", method: "upi", useWallet: false, lines: [] };
 }
 
 let storageProblem = false;
@@ -79,9 +93,9 @@ function loadSafely(key, fallback) {
   }
 }
 
-let state = addWinterDishes(loadSafely(STATE_KEY, initialState));
-let draft = loadSafely(CART_KEY, emptyCart);
-let selectedCategory = "Winter picks";
+let state = upgradeState(loadSafely(STATE_KEY, initialState));
+let draft = { ...emptyCart(), ...loadSafely(CART_KEY, emptyCart) };
+let selectedCategory = "All items";
 let staffPanel = "queue";
 let placingOrder = false;
 let noticeTimer;
@@ -94,9 +108,10 @@ function fail(message) {
 // A browser lock, when available, lets only one tab make that decision at a time.
 async function changeState(update) {
   function commit() {
-    const latest = addWinterDishes(load(STATE_KEY, () => state));
+    const latest = upgradeState(load(STATE_KEY, () => state));
     const next = structuredClone(latest);
     try {
+      expireCounterBookings(next, Date.now());
       const result = update(next);
       next.updatedAt = Date.now();
       localStorage.setItem(STATE_KEY, JSON.stringify(next));
@@ -183,42 +198,64 @@ function getMenuItem(id, data = state) {
 }
 
 // 2. Student menu, cart, and checkout
+function bestsellers() {
+  const sold = totalsByDish(state.orders.filter((order) => order.status === "Completed"));
+  return new Set([...sold.entries()].sort((a, b) => b[1].portions - a[1].portions).slice(0, 3).map(([id]) => id));
+}
+
+function renderDish(item, featured) {
+  const available = item.available && item.stock > 0;
+  const label = !item.available ? "Unavailable" : !item.stock ? "Sold out" : "";
+  const photo = item.photo || (item.image ? "assets/" + item.image + ".webp" : "");
+  const picture = photo
+    ? `<img src="${escapeHtml(photo)}" alt="" width="512" height="512" loading="lazy">`
+    : '<span class="dish-placeholder">Photo unavailable</span>';
+  const foodType = { veg: "Veg", nonveg: "Non-veg" }[item.dietType] || "";
+  return `<article class="dish">
+    <div class="dish-photo">${picture}${label ? `<span class="badge alert">${label}</span>` : ""}</div>
+    <div class="dish-body">
+      <h3>${escapeHtml(item.name)}</h3>
+      <div class="dish-tags">
+        ${foodType ? `<span class="food-type ${item.dietType}">${foodType}</span>` : ""}
+        ${featured.has(item.id) ? '<span class="badge bestseller">Bestseller</span>' : ""}
+      </div>
+      <p>${escapeHtml(item.description)}</p>
+      ${item.diet ? `<p class="food-label">${escapeHtml(item.diet)}</p>` : ""}
+      <div class="dish-foot">
+        <strong>${money(item.price)}</strong>
+        <button class="button outline" type="button" data-action="add" data-id="${item.id}"
+          aria-label="Add ${escapeHtml(item.name)}" ${!available || state.paused ? "disabled" : ""}>+ Add</button>
+      </div>
+    </div>
+  </article>`;
+}
+
+function renderHome() {
+  const featured = bestsellers();
+  const specials = WINTER_PICKS.map((id) => getMenuItem(id)).filter((item) => item && !item.archived);
+  $("winter-specials").innerHTML = specials.map((item) => renderDish(item, featured)).join("")
+    || emptyState("Check the menu for the current selection.");
+  $("canteen-status").textContent = state.paused ? "New orders paused" : "Taking pre-orders";
+  $("canteen-status").toggleAttribute("data-paused", state.paused);
+}
+
 function renderMenu() {
   const search = $("menu-search").value.trim().toLowerCase();
+  const diet = $("diet-filter").value;
   const isWinterCollection = selectedCategory === "Winter picks";
-  $("browse-title").textContent = isWinterCollection ? "The winter collection" : "Browse the menu";
+  $("browse-title").textContent = isWinterCollection ? "The winter collection" : selectedCategory === "All items" ? "All dishes" : selectedCategory;
   $("categories").innerHTML = CATEGORIES.map((category) => `
     <button type="button" data-action="category" data-category="${category}"
       aria-pressed="${category === selectedCategory}">${category}</button>`).join("");
 
   const items = state.menu.filter((item) => {
     const matchesCategory = isWinterCollection ? WINTER_PICKS.includes(item.id) : item.category === selectedCategory;
-    return !item.archived && (selectedCategory === "All items" || matchesCategory) && item.name.toLowerCase().includes(search);
+    return !item.archived && (selectedCategory === "All items" || matchesCategory)
+      && (diet === "all" || item.dietType === diet) && item.name.toLowerCase().includes(search);
   });
-  $("menu-grid").innerHTML = items.map((item) => {
-    const available = item.available && item.stock > 0;
-    const label = !item.available ? "Unavailable" : !item.stock ? "Sold out" : item.stock <= 4 ? `${item.stock} left` : item.category;
-    const badgeClass = !available ? "alert" : item.stock <= 4 ? "warm" : "light";
-    const photo = item.image
-      ? `<img src="assets/${escapeHtml(item.image)}.webp" alt="" width="512" height="512" loading="lazy">`
-      : `<span class="dish-placeholder">${escapeHtml(item.category)}</span>`;
-    return `<article class="dish">
-      <div class="dish-photo">${photo}<span class="badge ${badgeClass}">${escapeHtml(label)}</span></div>
-      <div class="dish-body">
-        <h3>${escapeHtml(item.name)}</h3>
-        <p>${escapeHtml(item.description)}</p>
-        ${item.diet ? `<p class="food-label">${escapeHtml(item.diet)}</p>` : ""}
-        <div class="dish-foot">
-          <strong>${money(item.price)}</strong>
-          <button class="button outline" type="button" data-action="add" data-id="${item.id}"
-            aria-label="Add ${escapeHtml(item.name)}" ${!available || state.paused ? "disabled" : ""}>+ Add</button>
-        </div>
-      </div>
-    </article>`;
-  }).join("") || emptyState("No dishes match your search.");
-
-  $("canteen-status").textContent = state.paused ? "New orders paused" : "Taking pre-orders";
-  $("canteen-status").toggleAttribute("data-paused", state.paused);
+  const featured = bestsellers();
+  $("menu-grid").innerHTML = items.map((item) => renderDish(item, featured)).join("")
+    || emptyState("No dishes match your search.");
 }
 
 function renderSlots() {
@@ -246,16 +283,13 @@ function renderCart() {
   $("ticket-count").textContent = `${count} item${count === 1 ? "" : "s"}`;
   $("empty-cart").hidden = count > 0;
   $("clear-cart").hidden = count === 0;
-  $("cart-total").textContent = money(total(draft.lines));
-  $("place-order").disabled = count === 0 || state.paused || placingOrder;
-  $("place-order").textContent = state.paused ? "Ordering paused" : placingOrder ? "Placing order…" : "Place order";
   $("cart-items").innerHTML = draft.lines.map((line) => {
     const item = getMenuItem(line.id);
     const issue = itemIssue(line, item);
     const canUpdatePrice = item && item.price !== line.price && item.available && !item.archived && item.stock >= line.quantity;
     return `<div class="cart-line">
       <div><strong>${escapeHtml(line.name)}</strong>
-        <small>${money(line.price)} each</small>
+        <small>${money(line.price)} each · ${money(line.price * line.quantity)} total</small>
         ${issue ? `<small class="issue">${escapeHtml(issue)}</small>` : ""}
         ${canUpdatePrice ? `<button class="text-button" type="button" data-action="update-price" data-id="${line.id}">Accept price</button>` : ""}
         ${issue && !canUpdatePrice ? `<button class="text-button danger" type="button" data-action="remove" data-id="${line.id}">Remove item</button>` : ""}
@@ -269,6 +303,26 @@ function renderCart() {
     </div>`;
   }).join("");
   renderSlots();
+  renderPayment();
+}
+
+function renderPayment() {
+  const subtotal = total(draft.lines);
+  const balance = walletBalance(state, $("student-phone").value.trim());
+  const credit = $("apply-wallet").checked ? Math.min(balance, subtotal) : 0;
+  const online = $("checkout-form").elements.method.value === "upi";
+  const needsPayment = subtotal > credit;
+  $("cart-total").textContent = money(subtotal);
+  $("wallet-discount-row").hidden = credit === 0;
+  $("wallet-discount").textContent = "−" + money(credit);
+  $("bill-total").textContent = money(subtotal - credit);
+  $("wallet-option").textContent = "Use canteen wallet · " + money(balance) + " available";
+  $("apply-wallet").disabled = balance === 0 || subtotal === 0 || placingOrder;
+  $("upi-payment").hidden = !online || !needsPayment;
+  $("counter-help").hidden = online;
+  $("place-order").disabled = !subtotal || state.paused || placingOrder;
+  $("place-order").textContent = state.paused ? "Ordering paused" : placingOrder ? "Placing order…"
+    : !online ? "Book counter pickup" : needsPayment ? "Confirm simulated payment" : "Place order with wallet";
 }
 
 function changeQuantity(id, change) {
@@ -312,8 +366,14 @@ function createOrder(data, request) {
   if (data.paused) fail("The canteen is paused. Your cart has been kept.");
   if (!request.lines.length) fail("Add an item before placing an order.");
   if (!request.student || request.student.length > 40) fail("Enter a display name of up to 40 characters.");
+  if (!/^[0-9]{10}$/.test(request.phone)) fail("Enter a fictional 10-digit phone number.");
+  if (!["upi", "counter"].includes(request.method)) fail("Choose a payment method.");
   if (!slots().includes(request.slotAt)) fail("That pickup window has passed or is unavailable. Choose another one.");
   if (!openSpots(data, request.slotAt)) fail("That window just filled up. Choose another pickup window.");
+  if (request.method === "counter" && data.orders.some((order) =>
+    order.phone === request.phone && order.method === "counter" && !order.checkedInAt && isActive(order))) {
+    fail("You already have a counter booking awaiting check-in.");
+  }
 
   for (const line of request.lines) {
     if (!Number.isInteger(line.quantity) || line.quantity < 1) fail("Use a whole number greater than zero for each quantity.");
@@ -321,11 +381,19 @@ function createOrder(data, request) {
     if (issue) fail(`${line.name}: ${issue}. Review your cart before ordering.`);
   }
 
-  for (const line of request.lines) getMenuItem(line.id, data).stock -= line.quantity;
+  const now = Date.now();
+  const subtotal = total(request.lines);
+  const credit = request.useWallet ? Math.min(subtotal, walletBalance(data, request.phone, now)) : 0;
+  if (credit !== request.walletApplied) fail("Your wallet balance changed. Check the updated total and try again.");
   const order = {
     ...request, number: data.nextNumber++, code: nextCode(data),
-    placedAt: Date.now(), status: "Placed"
+    placedAt: now, status: "Placed", walletUses: spendWallet(data, request.phone, credit, now),
+    onlinePaid: request.method === "upi" ? subtotal - credit : 0,
+    dueAtCounter: request.method === "counter" ? subtotal - credit : 0
   };
+  for (const line of request.lines) getMenuItem(line.id, data).stock -= line.quantity;
+  recordMoney(data, order, "Simulated UPI payment", order.onlinePaid, now);
+  recordMoney(data, order, "Wallet used", credit, now);
   data.orders.push(order);
   return order;
 }
@@ -335,16 +403,20 @@ $("checkout-form").addEventListener("submit", async (event) => {
   if (placingOrder) return;
   placingOrder = true;
   $("checkout-feedback").textContent = "";
+  const phone = $("student-phone").value.trim();
+  const useWallet = $("apply-wallet").checked;
   const request = {
-    requestId: draft.requestId, student: $("student-name").value.trim(),
+    requestId: draft.requestId, student: $("student-name").value.trim(), phone, useWallet,
+    method: event.currentTarget.elements.method.value,
+    walletApplied: useWallet ? Math.min(total(draft.lines), walletBalance(state, phone)) : 0,
     slotAt: Number($("pickup-slot").value), lines: structuredClone(draft.lines)
   };
   renderCart();
   try {
     const order = await changeState((data) => createOrder(data, request));
-    draft = { ...emptyCart(), student: request.student };
+    draft = { ...emptyCart(), student: request.student, phone, method: request.method };
     saveCart();
-    $("pickup-slot").value = "";
+    loadCartFields();
     location.hash = "orders";
     showNotice(`Order ${orderNumber(order)} placed.`);
   } catch (error) {
@@ -356,10 +428,14 @@ $("checkout-form").addEventListener("submit", async (event) => {
   }
 });
 
+$("fail-payment").addEventListener("click", () => {
+  $("checkout-feedback").textContent = "Simulated payment failed. Your cart is still available. Try again when ready.";
+});
+
 
 // 3. Student tracking, staff queue, and pickup
 function statusBadge(status) {
-  const style = ["Cancelled", "Uncollected"].includes(status) ? "alert" : status === "Preparing" ? "warm" : "";
+  const style = ["Cancelled", "Uncollected", "Expired"].includes(status) ? "alert" : status === "Preparing" ? "warm" : "";
   return `<span class="badge ${style}">${status}</span>`;
 }
 
@@ -368,21 +444,59 @@ function summaryLines(lines) {
 }
 
 function renderStudentOrders() {
-  const orders = state.orders.filter((order) => !order.sample).slice().reverse();
-  $("student-orders").innerHTML = orders.map((order) => {
+  const orders = state.orders.filter((order) => !order.sample && belongsToStudent(order)).slice().reverse();
+  function orderCard(order) {
     const step = STEPS.indexOf(order.status);
     const progress = step < 0 ? "" : `<ol class="progress" aria-label="Order progress">
       ${STEPS.map((label, index) => `<li ${index <= step ? 'class="done"' : ""} ${index === step ? 'aria-current="step"' : ""}>${label}</li>`).join("")}
       </ol>`;
-    const message = order.message ? `<p><strong>Staff note</strong> · ${escapeHtml(order.message)}</p>` : "";
+    const message = order.message ? `<p>${escapeHtml(order.message)}</p>` : "";
     const pickup = `<p>Pickup code <strong class="pickup-code">${order.code}</strong></p>`;
+    const payment = orderPaymentLabel(order);
     return `<article class="order-card">
       <div class="order-head"><h2>Order ${orderNumber(order)}</h2>${statusBadge(order.status)}</div>
       <p>${fullSlot(order.slotAt)} · ${money(total(order.lines))}</p>
       <p>${summaryLines(order.lines)}</p>
-      ${progress}${pickup}${message}
+      ${progress}${pickup}${message}${payment ? `<p class="payment-note">${escapeHtml(payment)}</p>` : ""}
+      ${isActive(order) ? `<div class="button-row">${orderButton(order, "student-cancel", "Cancel order", "outline danger")}</div>` : ""}
     </article>`;
-  }).join("") || emptyState('Your orders will appear here after checkout.');
+  }
+  $("student-orders").innerHTML = orders.filter(isActive).map(orderCard).join("")
+    || emptyState("You have no active orders.");
+  $("previous-orders").innerHTML = orders.filter((order) => !isActive(order)).map(orderCard).join("")
+    || emptyState("Completed, cancelled and expired orders will appear here.");
+}
+
+function belongsToStudent(order) {
+  return !order.phone || order.phone === draft.phone;
+}
+
+async function studentCancel(number) {
+  const order = state.orders.find((entry) => entry.number === number && belongsToStudent(entry));
+  if (!order || !isActive(order)) return;
+  const route = cancellationRoute(order, "student", Date.now());
+  const paid = (order.onlinePaid || 0) + (order.counterPaid || 0);
+  const descriptions = {
+    refund: money(paid) + " will be refunded using the original payment method.",
+    wallet: money(paid) + " will go to your canteen wallet with a 14-day expiry.",
+    release: "Your booking will be cancelled."
+  };
+  if (!await ask("Cancel order " + orderNumber(order) + "?", descriptions[route], "Cancel order")) return;
+  try {
+    const message = await changeState((data) => {
+      const latest = data.orders.find((entry) => entry.number === number && belongsToStudent(entry));
+      if (!latest || !isActive(latest)) fail("This order is already closed.");
+      if (cancellationRoute(latest, "student", Date.now()) !== route) {
+        fail("The refund option has changed. Open the cancellation again to review the new option.");
+      }
+      return cancelOrder(data, latest, "student", "Cancelled by the student.");
+    });
+    showNotice(message);
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    renderPage();
+  }
 }
 
 const ORDER_BUTTONS = {
@@ -407,15 +521,19 @@ function renderStaffQueue() {
     let controls = "";
     const waitingForGrace = order.status === "Ready for Pickup" && Date.now() < noShowAfter(order);
     if (isActive(order)) {
-      controls = orderButton(order, "advance", ORDER_BUTTONS[order.status], "primary");
+      const awaitingCounter = order.method === "counter" && !order.checkedInAt;
+      controls = awaitingCounter
+        ? orderButton(order, "check-in", order.dueAtCounter ? "Check in & collect " + money(order.dueAtCounter) : "Check in", "primary")
+        : orderButton(order, "advance", ORDER_BUTTONS[order.status], "primary");
       if (order.status === "Ready for Pickup") {
         controls += orderButton(order, "assisted-pickup", "Can’t show code");
         if (!waitingForGrace) controls += orderButton(order, "no-show", "Mark uncollected");
-      } else {
+      } else if (!awaitingCounter) {
         controls += orderButton(order, "delay", "Post delay");
       }
       controls += orderButton(order, "cancel-order", "Cancel order", "outline danger");
     }
+    if (order.cashRefundDue) controls += orderButton(order, "cash-refund", "Record counter refund");
     const pickup = isActive(order) ? `<p>Pickup code <strong>${order.code}</strong></p>` : "";
     const message = order.message ? `<p>${escapeHtml(order.message)}</p>` : "";
     return `<article class="order-card">
@@ -423,6 +541,7 @@ function renderStaffQueue() {
       <p>${fullSlot(order.slotAt)} · ${money(total(order.lines))}</p>
       <p>${summaryLines(order.lines)}</p>
       ${pickup}${message}
+      ${orderPaymentLabel(order) ? `<p class="payment-note">${escapeHtml(orderPaymentLabel(order))}</p>` : ""}
       ${waitingForGrace ? `<p><small>Uncollected available after ${clock(noShowAfter(order))}.</small></p>` : ""}
       ${controls ? `<div class="button-row">${controls}</div>` : ""}
     </article>`;
@@ -460,11 +579,24 @@ function noShowAfter(order) {
 
 function updateOrder(data, number, expected, action, fields) {
   const order = data.orders.find((entry) => entry.number === number);
+  if (action === "cash-refund") {
+    if (!order?.cashRefundDue || order.status !== "Cancelled") fail("This counter refund has already been recorded.");
+    recordMoney(data, order, "Counter refund", order.cashRefundDue, Date.now());
+    order.paymentNote = money(order.cashRefundDue) + " refunded at the counter.";
+    delete order.cashRefundDue;
+    return order.paymentNote;
+  }
   if (!order || order.status !== expected || !isActive(order)) {
     fail("This order has already changed. Check its current status before trying again.");
   }
 
+  if (action === "check-in") {
+    checkInCounterOrder(data, order, Date.now());
+    return "Counter check-in and payment recorded.";
+  }
+
   if (action === "advance") {
+    if (order.method === "counter" && !order.checkedInAt) fail("Check in the student at the counter before preparation.");
     if (expected === "Ready for Pickup" && fields.code.trim().toUpperCase() !== order.code) {
       fail("That pickup code doesn’t match this order. Check the code and try again.");
     }
@@ -497,13 +629,7 @@ function updateOrder(data, number, expected, action, fields) {
   if (action === "cancel-order") {
     const reason = fields.reason.trim();
     if (!reason) fail("Enter a reason so the student knows what happened.");
-    if (expected === "Placed" || expected === "Accepted") {
-      for (const line of order.lines) getMenuItem(line.id, data).stock += line.quantity;
-      order.releasedCapacity = true;
-    }
-    order.status = "Cancelled";
-    order.message = reason;
-    return "Order cancelled.";
+    return cancelOrder(data, order, "staff", reason);
   }
 
   if (action === "no-show") {
@@ -536,6 +662,14 @@ async function staffOrderAction(button) {
   const order = state.orders.find((entry) => entry.number === number);
   if (!order) return;
   let fields = {};
+  if (action === "check-in") {
+    const text = order.dueAtCounter ? "Confirm the student is here and you received " + money(order.dueAtCounter) + " at the counter."
+      : "Confirm the student is here for their pickup booking.";
+    fields = await ask("Check in " + orderNumber(order) + "?", text, "Record check-in");
+  }
+  if (action === "cash-refund") {
+    fields = await ask("Record counter refund?", "Confirm you returned " + money(order.cashRefundDue) + " to the student.", "Record refund");
+  }
   if (action === "advance" && status === "Ready for Pickup") {
     fields = await ask("Verify pickup", `Enter the code the student shows for ${orderNumber(order)}.`, "Complete order",
       '<label>Pickup code<input name="code" maxlength="4" minlength="4" autocomplete="off" required></label>');
@@ -545,8 +679,8 @@ async function staffOrderAction(button) {
       '<label>Order number<input name="number" maxlength="12" placeholder="Q-" required></label><label>Display name<input name="student" maxlength="40" required></label>');
   }
   if (action === "cancel-order") {
-    fields = await ask("Cancel this order?", "The student will see your reason in their order status.", "Cancel order",
-      '<label>Reason<textarea name="reason" maxlength="140" rows="2" required></textarea></label>');
+    fields = await ask("Cancel this order?", "Paid amounts are refunded through the original payment method.", "Cancel order",
+      '<label>Reason<textarea name="reason" maxlength="140" rows="2" placeholder="e.g. Dish unavailable, equipment issue or canteen closure" required></textarea></label>');
   }
   if (action === "delay") {
     fields = await ask("Post a delay", "Add a new estimate to the student’s order.", "Post delay",
@@ -581,7 +715,7 @@ function renderInventory() {
   $("inventory-list").innerHTML = state.menu.filter((item) => !item.archived).map((item) => `
     <article class="inventory-item">
       <div><h3>${escapeHtml(item.name)}</h3>
-        <p>${escapeHtml(item.category)} · ${money(item.price)} · ${item.stock} left</p>
+        <p>${escapeHtml(item.category)} · ${item.dietType === "nonveg" ? "Non-veg" : item.dietType === "veg" ? "Veg" : "Type unassigned"} · ${money(item.price)} · ${item.stock} left</p>
         <p><span class="badge ${!item.available || !item.stock ? "alert" : ""}">${!item.available ? "Unavailable" : item.stock ? "Available" : "Sold out"}</span></p>
       </div>
       <div class="button-row">
@@ -596,9 +730,11 @@ function editDish(id) {
   const item = getMenuItem(id);
   if (!item || item.archived) return;
   const form = $("menu-form");
-  for (const field of ["id", "name", "description", "category", "price", "stock", "diet"]) {
-    form.elements[field].value = item[field];
+  for (const field of ["id", "name", "description", "category", "price", "stock", "diet", "dietType"]) {
+    form.elements[field].value = item[field] || "";
   }
+  form.elements.stock.value = item.stock;
+  form.elements.photo.value = "";
   form.dataset.originalStock = item.stock;
   form.elements.available.checked = item.available;
   form.dataset.originalAvailability = item.available;
@@ -615,6 +751,23 @@ function resetMenuForm() {
   $("cancel-edit").hidden = true;
 }
 
+async function resizeDishPhoto(file) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 5 * 1024 * 1024) {
+    fail("Choose a JPEG, PNG or WebP photo up to 5 MB.");
+  }
+  const photo = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 640 / Math.max(photo.width, photo.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(photo.width * scale));
+    canvas.height = Math.max(1, Math.round(photo.height * scale));
+    canvas.getContext("2d").drawImage(photo, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/webp", 0.8);
+  } finally {
+    photo.close();
+  }
+}
+
 $("menu-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -625,13 +778,23 @@ $("menu-form").addEventListener("submit", async (event) => {
   const values = {
     name: fields.get("name").trim(), description: fields.get("description").trim(),
     category: fields.get("category"), price: Number(fields.get("price")),
-    stock: Number(fields.get("stock")), diet: fields.get("diet").trim(),
+    stock: Number(fields.get("stock")), diet: fields.get("diet").trim(), dietType: fields.get("dietType"),
     available: fields.has("available")
   };
+  const photo = fields.get("photo");
+  if (photo.size) {
+    try {
+      values.photo = await resizeDishPhoto(photo);
+    } catch (error) {
+      showNotice(error instanceof DOMException ? "This photo couldn’t be opened." : error.message, true);
+      return;
+    }
+  }
   const saved = await runStaffChange((data) => {
     if (!values.name || !values.description) fail("Enter a dish name and description.");
     if (!Number.isInteger(values.price) || values.price < 1 || values.price > 9999) fail("Enter a valid whole-rupee price.");
     if (!Number.isInteger(values.stock) || values.stock < 0 || values.stock > 999) fail("Enter stock between 0 and 999.");
+    if (!["veg", "nonveg"].includes(values.dietType)) fail("Choose whether the dish is veg or non-veg.");
     if (data.menu.some((item) => item.id !== id && !item.archived && item.name.toLowerCase() === values.name.toLowerCase())) {
       fail("A dish with that name already exists.");
     }
@@ -659,7 +822,7 @@ function totalsByDish(orders) {
     for (const line of order.lines) {
       const entry = counts.get(line.id) || { name: line.name, portions: 0, cancelled: 0 };
       entry.portions += line.quantity;
-      if (order.status === "Cancelled") entry.cancelled += line.quantity;
+      if (["Cancelled", "Expired"].includes(order.status)) entry.cancelled += line.quantity;
       counts.set(line.id, entry);
     }
   }
@@ -673,7 +836,7 @@ function renderInsights() {
   const stats = [
     [orders.length, "Orders placed"],
     [orders.filter((order) => order.status === "Completed").length, "Completed"],
-    [orders.filter((order) => order.status === "Cancelled").length, "Cancelled"],
+    [orders.filter((order) => ["Cancelled", "Expired"].includes(order.status)).length, "Cancelled or expired"],
     [orders.filter((order) => order.status === "Uncollected").length, "Uncollected"]
   ];
   $("insight-totals").innerHTML = stats.map(([value, label]) => `<div class="panel"><strong>${value}</strong>${label}</div>`).join("");
@@ -686,7 +849,7 @@ function renderInsights() {
   const pastCounts = totalsByDish(history);
   const dailyCounts = totalsByDish(orders);
   $("demand-note").textContent = historyDays
-    ? `Estimates average recorded portions over ${historyDays} earlier matching weekday${historyDays === 1 ? "" : "s"}. Cancelled portions are excluded from estimates.`
+    ? `Estimates average recorded portions over ${historyDays} earlier matching weekday${historyDays === 1 ? "" : "s"}. Cancelled and expired portions are excluded.`
     : "Demand estimates appear when a previous matching weekday has recorded orders.";
   const ids = new Set([...dailyCounts.keys(), ...pastCounts.keys(), ...Object.keys(logs)]);
   const list = [...ids].sort((a, b) => (dailyCounts.get(b)?.portions || 0) - (dailyCounts.get(a)?.portions || 0));
@@ -701,7 +864,7 @@ function renderInsights() {
       <td>${log?.made ?? "—"}</td><td>${log?.served ?? "—"}</td><td>${log?.discarded ?? "—"}</td></tr>`;
   }).join("");
   $("demand-table").innerHTML = rows
-    ? `<table><thead><tr><th>Dish</th><th>Ordered</th><th>Cancelled</th><th>Estimate</th><th>Made</th><th>Served</th><th>Discarded</th></tr></thead><tbody>${rows}</tbody></table>`
+    ? `<table><thead><tr><th>Dish</th><th>Ordered</th><th>Cancelled or expired</th><th>Estimate</th><th>Made</th><th>Served</th><th>Discarded</th></tr></thead><tbody>${rows}</tbody></table>`
     : '<p class="batch">There are no orders or waste entries for this date.</p>';
 
   const select = $("waste-dish");
@@ -759,8 +922,106 @@ wasteForm.addEventListener("submit", async (event) => {
   });
 });
 
+// 5. Wallet, sales reporting, and feedback
+function renderWallet() {
+  const phone = draft.phone;
+  $("wallet-balance").textContent = money(walletBalance(state, phone));
+  $("wallet-profile").textContent = phone ? "Phone ending in " + phone.slice(-4) : "Use the same fictional phone number at checkout.";
+  const credits = state.walletCredits.filter((credit) => credit.phone === phone).slice().reverse();
+  $("wallet-history").innerHTML = credits.map((credit) => {
+    const expired = credit.expiresAt <= Date.now();
+    const status = expired ? "Expired" : credit.remaining ? "Available" : "Used";
+    return `<article class="order-card">
+      <div class="order-head"><h3>Cancellation credit · Q-${credit.orderNumber}</h3><span class="badge ${expired ? "alert" : ""}">${status}</span></div>
+      <p>${money(credit.value)} credited on ${dateKey(credit.createdAt)} · Expires ${dateKey(credit.expiresAt)} at ${clock(credit.expiresAt)}</p>
+      <p>${money(expired ? 0 : credit.remaining)} remaining</p>
+    </article>`;
+  }).join("") || emptyState("Your cancellation credits will appear here.");
+}
 
-// 5. View switching and shared page events
+function dailyTransactions() {
+  return state.transactions.filter((entry) => dateKey(entry.at) === $("sales-date").value);
+}
+
+function salesSummary(entries) {
+  const amount = (kind) => entries.filter((entry) => entry.kind === kind).reduce((sum, entry) => sum + entry.amount, 0);
+  const online = amount("Simulated UPI payment");
+  const counter = amount("Counter payment");
+  const refunds = amount("Simulated UPI refund") + amount("Counter refund");
+  return [
+    ["Simulated UPI collected", online], ["Counter collected", counter], ["Refunds", refunds],
+    ["Net collections", online + counter - refunds], ["Wallet credits issued", amount("Wallet credit issued")],
+    ["Wallet used", amount("Wallet used")], ["Wallet restored", amount("Wallet restored")]
+  ];
+}
+
+function renderSales() {
+  const entries = dailyTransactions();
+  $("sales-totals").innerHTML = salesSummary(entries).map(([label, value]) =>
+    `<div class="panel"><strong>${money(value)}</strong>${label}</div>`
+  ).join("");
+  $("download-sales").disabled = entries.length === 0;
+  $("sales-table").innerHTML = entries.length
+    ? `<table><thead><tr><th>Time</th><th>Order</th><th>Transaction</th><th>Amount</th></tr></thead><tbody>
+      ${entries.map((entry) => `<tr><td>${clock(entry.at)}</td><td>Q-${entry.number}</td><td>${entry.kind}</td><td>${money(entry.amount)}</td></tr>`).join("")}
+    </tbody></table>`
+    : '<p class="batch">No transactions for this date.</p>';
+}
+
+$("sales-date").addEventListener("change", renderSales);
+$("download-sales").addEventListener("click", () => {
+  if (!staffUnlocked) return;
+  const entries = dailyTransactions();
+  const csv = ["Date,Time,Order,Transaction,Amount (INR)", ...entries.map((entry) =>
+    [dateKey(entry.at), clock(entry.at), "Q-" + entry.number, entry.kind, entry.amount].join(",")
+  )];
+  csv.push("", "Summary,Amount (INR)", ...salesSummary(entries).map(([label, value]) => [label, value].join(",")));
+  const url = URL.createObjectURL(new Blob([csv.join("\r\n")], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "queueless-sales-" + $("sales-date").value + ".csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+function renderFeedbackInbox() {
+  $("staff-feedback").innerHTML = state.messages.slice().reverse().map((entry) =>
+    `<article class="order-card">
+      <div class="order-head"><h3>${entry.kind}${entry.rating ? " · " + entry.rating + "/5" : ""}</h3><span>${dateKey(entry.at)}</span></div>
+      ${entry.order ? `<p>Order ${escapeHtml(entry.order)}</p>` : ""}
+      ${entry.message ? `<p>${escapeHtml(entry.message)}</p>` : ""}
+    </article>`
+  ).join("") || emptyState("Feedback and complaints will appear here.");
+}
+
+async function saveFeedback(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector("button");
+  const fields = new FormData(form);
+  const kind = form.dataset.kind;
+  const message = fields.get("message").trim();
+  const order = (fields.get("order") || "").trim().toUpperCase();
+  const rating = Number(fields.get("rating"));
+  if (kind === "Complaint" && !message) return showNotice("Describe the problem before submitting.", true);
+  if (kind === "Feedback" && (rating < 1 || rating > 5)) return showNotice("Choose an overall rating.", true);
+  if (order && !/^Q-[0-9]+$/.test(order)) return showNotice("Enter an order number like Q-104.", true);
+  submit.disabled = true;
+  try {
+    await changeState((data) => data.messages.push({ kind, rating, order, message, at: Date.now() }));
+    form.reset();
+    showNotice(kind + " saved for the canteen staff in this browser.");
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+$("feedback-form").addEventListener("submit", saveFeedback);
+$("complaint-form").addEventListener("submit", saveFeedback);
+
+// 6. Navigation and shared page events
 let staffUnlocked = false;
 try {
   staffUnlocked = sessionStorage.getItem(STAFF_SESSION_KEY) === "unlocked";
@@ -781,7 +1042,8 @@ function setStaffAccess(unlocked) {
 
 function currentView() {
   const fragment = location.hash.slice(1);
-  return ["orders", "staff", "board"].includes(fragment) ? fragment : "menu";
+  if (fragment === "browse") return "menu";
+  return ["menu", "cart", "orders", "wallet", "feedback", "staff", "board"].includes(fragment) ? fragment : "home";
 }
 
 function renderPage() {
@@ -805,11 +1067,11 @@ function renderPage() {
   });
 
   $("cart-count").textContent = draft.lines.reduce((sum, line) => sum + line.quantity, 0);
-  if (view === "menu") {
-    renderMenu();
-    renderCart();
-  }
+  if (view === "home") renderHome();
+  if (view === "menu") renderMenu();
+  if (view === "cart") renderCart();
   if (view === "orders") renderStudentOrders();
+  if (view === "wallet") renderWallet();
   if (view === "board") renderBoard();
   if (view === "staff" && staffUnlocked) {
     $("toggle-orders").textContent = state.paused ? "Resume new orders" : "Pause new orders";
@@ -819,6 +1081,8 @@ function renderPage() {
     }
     if (staffPanel === "inventory") renderInventory();
     if (staffPanel === "insights") renderInsights();
+    if (staffPanel === "sales") renderSales();
+    if (staffPanel === "feedback") renderFeedbackInbox();
   }
   const saved = state.updatedAt ? `Last saved in this browser at ${clock(state.updatedAt)}.` : "Order updates will appear here.";
   $("sync-state").textContent = storageProblem ? "Browser storage is unavailable. Check storage before placing orders." : saved;
@@ -826,9 +1090,23 @@ function renderPage() {
 
 function route() {
   renderPage();
-  const anchor = location.hash.slice(1);
-  if (["browse", "cart"].includes(anchor)) $(anchor).scrollIntoView({ block: "start" });
-  else window.scrollTo(0, 0);
+  window.scrollTo(0, 0);
+  refreshExpiredOrders();
+}
+
+let sweepingOrders = false;
+async function refreshExpiredOrders() {
+  if (sweepingOrders || !state.orders.some((order) => isOverdueCounterOrder(order, Date.now()))) return;
+  sweepingOrders = true;
+  try {
+    // changeState expires old counter bookings while holding the browser lock.
+    await changeState(() => {});
+    renderPage();
+  } catch (error) {
+    showNotice(error.message, true);
+  } finally {
+    sweepingOrders = false;
+  }
 }
 
 document.addEventListener("click", async (event) => {
@@ -871,7 +1149,8 @@ document.addEventListener("click", async (event) => {
       return data.paused ? "New orders paused. Existing orders can still be processed." : "New orders resumed.";
     });
   }
-  if (button.dataset.number) await staffOrderAction(button);
+  if (action === "student-cancel") await studentCancel(Number(button.dataset.number));
+  else if (button.dataset.number) await staffOrderAction(button);
   if (action === "edit-dish") editDish(id);
   if (action === "reset-menu") resetMenuForm();
   if (action === "toggle-dish" || action === "remove-dish") {
@@ -916,18 +1195,53 @@ $("staff-lock").addEventListener("click", () => {
   $("staff-password").focus();
 });
 
-$("menu-search").addEventListener("input", (event) => {
-  if (event.target.value.trim() && selectedCategory === "Winter picks") selectedCategory = "All items";
-  renderMenu();
+$("search-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  selectedCategory = "All items";
+  $("diet-filter").value = "all";
+  if (currentView() === "menu") renderMenu();
+  else location.hash = "menu";
 });
+$("menu-search").addEventListener("input", () => {
+  if (currentView() === "menu") renderMenu();
+});
+$("diet-filter").addEventListener("change", renderMenu);
 $("petal-toggle").addEventListener("click", () => {
   const paused = $("petals").classList.toggle("paused");
   $("petal-toggle").textContent = paused ? "Play falling petals" : "Pause falling petals";
 });
 $("queue-filter").addEventListener("change", renderStaffQueue);
+function loadCartFields() {
+  if (document.activeElement !== $("student-name")) $("student-name").value = draft.student;
+  if (document.activeElement !== $("student-phone")) $("student-phone").value = draft.phone;
+  $("checkout-form").elements.method.value = draft.method;
+  $("apply-wallet").checked = draft.useWallet;
+  $("pickup-slot").value = String(draft.slotAt || "");
+}
+
 $("student-name").addEventListener("input", (event) => {
   draft.student = event.target.value;
   saveCart();
+});
+$("student-phone").addEventListener("input", (event) => {
+  draft.phone = event.target.value.replace(/\D/g, "").slice(0, 10);
+  event.target.value = draft.phone;
+  if ($("apply-wallet").checked) {
+    $("apply-wallet").checked = false;
+    draft.useWallet = false;
+  }
+  draft.requestId = newId();
+  saveCart();
+  renderPayment();
+});
+$("checkout-form").addEventListener("change", (event) => {
+  if (event.target.name !== "method" && event.target.id !== "apply-wallet") return;
+  draft.method = event.currentTarget.elements.method.value;
+  draft.useWallet = $("apply-wallet").checked;
+  draft.requestId = newId();
+  $("checkout-feedback").textContent = "";
+  saveCart();
+  renderPayment();
 });
 $("pickup-slot").addEventListener("change", (event) => {
   draft.slotAt = Number(event.target.value);
@@ -944,12 +1258,30 @@ $("capacity-form").addEventListener("submit", async (event) => {
 });
 
 window.addEventListener("hashchange", route);
+const THEME_KEY = "queueless-campus-theme";
+function applyTheme(theme) {
+  const dark = theme === "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  $("theme-toggle").textContent = dark ? "Light mode" : "Dark mode";
+}
+
+$("theme-toggle").addEventListener("click", () => {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(theme);
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // The theme remains available in this tab.
+  }
+});
+
 window.addEventListener("storage", (event) => {
   if (event.key === STATE_KEY) {
     const prior = state.orders;
-    state = addWinterDishes(loadSafely(STATE_KEY, initialState));
-    if (["menu", "orders"].includes(currentView())) {
+    state = upgradeState(loadSafely(STATE_KEY, initialState));
+    if (["home", "menu", "cart", "orders", "wallet"].includes(currentView())) {
       const updated = state.orders.find((order) => {
+        if (!belongsToStudent(order)) return false;
         const old = prior.find((entry) => entry.number === order.number);
         const becameReady = order.status === "Ready for Pickup" && old?.status !== order.status;
         const newDelay = order.message?.startsWith("Running late.") && order.message !== old?.message;
@@ -960,24 +1292,37 @@ window.addEventListener("storage", (event) => {
     renderPage();
   }
   if (event.key === CART_KEY && !placingOrder) {
-    draft = loadSafely(CART_KEY, emptyCart);
-    if (document.activeElement !== $("student-name")) $("student-name").value = draft.student;
-    $("pickup-slot").value = String(draft.slotAt || "");
+    draft = { ...emptyCart(), ...loadSafely(CART_KEY, emptyCart) };
+    loadCartFields();
     $("cart-count").textContent = draft.lines.reduce((sum, line) => sum + line.quantity, 0);
-    if (currentView() === "menu") renderCart();
+    if (currentView() === "cart") renderCart();
+    if (currentView() === "orders") renderStudentOrders();
+    if (currentView() === "wallet") renderWallet();
   }
+  if (event.key === THEME_KEY) applyTheme(event.newValue);
 });
 
-$("student-name").value = draft.student;
+try {
+  applyTheme(localStorage.getItem(THEME_KEY));
+} catch {
+  applyTheme("light");
+}
+loadCartFields();
 $("insight-date").value = dateKey(Date.now());
 $("insight-date").max = $("insight-date").value;
+$("sales-date").value = dateKey(Date.now());
 route();
 if (storageProblem) showNotice("Saved data couldn’t be read. The standard menu is available.", true);
 
 setInterval(() => {
-  if (currentView() === "menu") renderSlots();
+  refreshExpiredOrders();
+  if (currentView() === "cart") {
+    renderSlots();
+    renderPayment();
+  }
+  if (currentView() === "wallet") renderWallet();
   if (currentView() === "staff" && staffUnlocked && staffPanel === "queue" && !$("action-dialog").open) {
     const active = document.activeElement;
     if (!active.matches("button, input, select")) renderStaffQueue();
   }
-}, 30_000);
+}, 15_000);

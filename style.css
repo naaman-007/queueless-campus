@@ -1323,3 +1323,130 @@ dialog::backdrop {
     padding-inline: 6px;
   }
 }
+
+/* Canteen pages, checkout, and theme controls */
+.topbar-inner {
+  grid-template: "brand search actions" auto "nav nav nav" auto / 1fr minmax(210px, 400px) 1fr;
+  gap: 8px 20px;
+  padding-block: 11px 8px;
+}
+.brand { grid-area: brand; }
+#search-form { grid-area: search; width: 100%; margin: 0; }
+#search-form button { padding-inline: 5px; }
+.header-actions { grid-area: actions; display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.primary-nav { grid-area: nav; justify-content: center; flex-wrap: wrap; margin: 0; padding: 0; }
+.footer-links { display: flex; flex-wrap: wrap; gap: 15px; }
+.footer-links a:hover { text-decoration: underline; }
+
+#view-home { padding-bottom: 42px; }
+.home-section { margin-top: clamp(27px, 5vw, 54px); }
+.waste-story {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  border-radius: 23px;
+  overflow: hidden;
+  background: var(--paper);
+}
+.waste-photos { display: grid; grid-template-columns: 1.15fr 1fr; gap: 3px; min-height: 240px; }
+.waste-photos img { width: 100%; height: 100%; min-height: 0; max-height: 340px; object-fit: cover; }
+.waste-copy { align-self: center; padding: clamp(19px, 4vw, 50px); }
+.waste-story h2 { margin: 8px 0 12px; }
+.waste-story p + p { margin-top: 9px; }
+
+.expanded-menu { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dish-tags { display: flex; min-height: 21px; gap: 5px; flex-wrap: wrap; align-items: center; }
+.food-type { font-size: .76rem; font-weight: 750; color: var(--ink); }
+.food-type::before { content: ""; display: inline-block; height: 8px; width: 8px; margin-right: 4px; border-radius: 50%; background: #528167; }
+.food-type.nonveg::before { background: #b35a70; }
+.badge.bestseller { background: var(--peach); color: #432853; }
+
+.checkout-layout, .feedback-layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 18px; }
+#view-cart .page-heading { padding-block: clamp(18px, 2.3vw, 29px); }
+#view-cart .page-heading h1 { font-size: clamp(2.5rem, 5vw, 4rem); }
+.checkout-layout .ticket { position: static; }
+.bill { margin-block: 16px 7px; color: var(--ink); }
+.bill > div { display: flex; justify-content: space-between; gap: 8px; padding-block: 5px; }
+.bill dd { margin: 0; font-weight: 750; }
+.bill-total { border-top: 1px dashed var(--line); margin-top: 5px; font-size: 1.1rem; font-weight: 750; }
+.form-hint { color: var(--muted); font-size: .87rem; }
+.payment-methods { display: grid; gap: 6px; border: 1px solid var(--line); border-radius: 9px; margin: 1px 0; padding: 8px 10px 11px; }
+.payment-methods legend { padding-inline: 5px; font-size: .88rem; font-weight: 750; color: var(--ink); }
+.payment-methods label { display: flex; align-items: center; gap: 6px; }
+.payment-methods input[type=radio] { width: auto; min-height: auto; margin: 0; accent-color: var(--ink); }
+.upi-payment { display: flex; align-items: center; gap: 12px; padding: 11px; background: var(--tint); border-radius: 9px; }
+.upi-payment img { width: min(125px, 36%); height: auto; border-radius: 7px; }
+.upi-payment p, .order-card .payment-note { margin-top: 4px; font-size: .9rem; }
+.order-section { margin-block: 22px; }
+.order-section > h2 { margin-bottom: 11px; }
+.wallet-card {
+  max-width: 460px;
+  padding: clamp(18px, 5vw, 42px);
+  border-radius: 18px 38px 18px 18px;
+  color: #2e1d48;
+  background: linear-gradient(120deg, #ded6ff 0%, #f3b9da 62%, #ffd4ad);
+  box-shadow: 0 12px 34px #76598725;
+}
+.wallet-card strong { display: block; font: italic 700 clamp(2.7rem, 6vw, 4rem)/1.1 var(--display); margin-block: 5px 8px; }
+.wallet-card p { color: #3f2d55; }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #ede4fc;
+  --frost: #1d172a;
+  --iris: #473760;
+  --sky: #e4d9ff;
+  --charcoal: #eee7f4;
+  --paper: #292036;
+  --muted: #d3c5e0;
+  --line: #564666;
+  --tint: #3a2c4d;
+  --soft-rose: #4c2d46;
+}
+[data-theme="dark"] body { background: radial-gradient(ellipse at 0 270px, #2d243f 0, transparent 54%), var(--frost); }
+[data-theme="dark"] .topbar { background: #241c30; }
+[data-theme="dark"] .hero { border-color: var(--line); }
+[data-theme="dark"] .hero h1,
+[data-theme="dark"] .hero-copy > p:not(.eyebrow),
+[data-theme="dark"] .page-heading h1,
+[data-theme="dark"] .page-heading p { color: #f7edff; }
+[data-theme="dark"] .hero h1 em { color: var(--rose); }
+[data-theme="dark"] .page-heading .eyebrow { color: var(--peach); }
+[data-theme="dark"] .hero-picture figcaption { background: #2e223fef; border-color: var(--line); }
+[data-theme="dark"] .hero-picture figcaption span,
+[data-theme="dark"] .danger,
+[data-theme="dark"] .form-feedback,
+[data-theme="dark"] .cart-line .issue,
+[data-theme="dark"] .badge.alert { color: #ffc5df; }
+[data-theme="dark"] .count,
+[data-theme="dark"] .seasonal,
+[data-theme="dark"] .page-heading .button { color: #2e1d48; }
+[data-theme="dark"] .primary:hover:enabled { background: #d3b6ed; }
+[data-theme="dark"] .empty-cart { background: var(--tint); border-color: var(--line); }
+[data-theme="dark"] .dish:nth-child(3n+3) { --dish-tint: #293b51; }
+[data-theme="dark"] .wallet-card { box-shadow: none; }
+[data-theme="dark"] .notice { background: #413052; color: var(--ink); }
+
+@media (max-width: 1050px) {
+  .expanded-menu { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 730px) {
+  .topbar-inner {
+    grid-template: "brand actions" auto "search search" auto "nav nav" auto / minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .primary-nav { justify-content: start; gap: 3px; }
+  .primary-nav a { padding: 6px 8px; }
+  .header-actions { gap: 4px; }
+  #theme-toggle, .cart-shortcut { padding-inline: 7px; font-size: .79rem; }
+  .checkout-layout, .feedback-layout, .waste-story { grid-template-columns: minmax(0, 1fr); }
+  .waste-photos { min-height: 180px; }
+  .waste-photos img { max-height: 260px; }
+  .expanded-menu { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 410px) {
+  .brand { font-size: 1.45rem; gap: 5px; }
+  .brand-mark { width: 40px; height: 40px; }
+  .brand small { font-size: .53rem; }
+}
