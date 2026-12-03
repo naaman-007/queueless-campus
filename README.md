@@ -78,9 +78,4 @@ queueless-campus/
 │   ├── *.webp                 Logo, hero, and food photos
 │   └── queue-walkthrough.gif  Animated project walkthrough
 └── README.md
-~~~
-<<<<<<< HEAD
-=======
 
-
->>>>>>> 573859114ea6bb588d1299eeda261e1271f479e3
